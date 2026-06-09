@@ -1,0 +1,9 @@
+<launch>
+
+  <arg name="custom_config" default="" />
+
+  <include file="$(find pairs_uav_status)/launch/terminal.launch" >
+    <arg name="custom_config" value="$(arg custom_config)"/>
+  </include>
+
+</launch>
