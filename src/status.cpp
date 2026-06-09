@@ -1,25 +1,33 @@
-/* INCLUDES //{ */
+/* includes //{ */
+
+#include <menu.h>
 
 /* #include <status_window.h> */
-#include "pairs_msgs/NodeCpuLoad.h"
-#include "pairs_msgs/Reference.h"
-#include <pairs_msgs/GimbalState.h>
-#include "ros/duration.h"
-#include <menu.h>
+#include <pairs_msgs/msg/node_cpu_load.hpp>
+#include <pairs_msgs/msg/reference.hpp>
+#include <pairs_msgs/msg/gimbal_state.hpp>
+#include <pairs_msgs/msg/float64_stamped.hpp>
+
 #include <input_box.h>
 #include <commons.h>
+#include <iostream>
+#include <fstream>
+
+#include <pairs_lib/node.h>
 #include <pairs_lib/geometry/cyclic.h>
 #include <pairs_lib/profiler.h>
-#include <pairs_msgs/Float64Stamped.h>
+#include <pairs_lib/subscriber_handler.h>
+#include <pairs_lib/transformer.h>
 
 #include <boost/filesystem.hpp>
 
 using namespace std;
-using topic_tools::ShapeShifter;
 
 using radians = pairs_lib::geometry::radians;
 
 //}
+
+/* typedefs //{ */
 
 typedef enum
 {
@@ -31,67 +39,87 @@ typedef enum
   DISPLAY_MENU,
 } status_state;
 
+//}
+
+/* defines //{ */
+
+#if USE_ROS_TIMER == 1
+typedef pairs_lib::ROSTimer TimerType;
+#else
+typedef pairs_lib::ThreadTimer TimerType;
+#endif
+
+//}
+
+namespace pairs_uav_status
+{
+
 /* class Status //{ */
 
-class Status {
+
+class Status : public pairs_lib::Node {
 
 public:
   Status();
 
+private:
+  rclcpp::Node::SharedPtr  node_;
+  rclcpp::Clock::SharedPtr clock_;
+
+  rclcpp::CallbackGroup::SharedPtr cbkgrp_subs_;
+  rclcpp::CallbackGroup::SharedPtr cbkgrp_timers_;
+  rclcpp::CallbackGroup::SharedPtr cbkgrp_sc_;
+
+  void initialize();
+
+public:
   std::string _colorscheme_;
   std::string _pwd_;
   std::string _display_config_filename_;
 
-  bool _rainbow_;
-
   bool _light_ = false;
-
-private:
-  ros::NodeHandle nh_;
 
   std::mutex mutex_status_msg_;
 
-  pairs_msgs::UavStatus uav_status_;
+  pairs_msgs::msg::UavStatus uav_status_;
 
   // | ------------------------- Timers ------------------------- |
 
-  ros::Timer status_timer_fast_;
-  ros::Timer status_timer_slow_;
-  ros::Timer resize_timer_;
+  std::shared_ptr<TimerType> timer_status_fast_;
+  std::shared_ptr<TimerType> timer_status_slow_;
+  std::shared_ptr<TimerType> timer_resize_;
 
-  void statusTimerFast(const ros::TimerEvent& event);
-  void statusTimerSlow(const ros::TimerEvent& event);
-  void resizeTimer(const ros::TimerEvent& event);
+  void timerStatusFast();
+  void timerStatusSlow();
+  void timerResize();
 
   // | --------------------- Print routines --------------------- |
 
-  void printLimitedInt(WINDOW* win, int y, int x, string str_in, int num, int limit);
-  void printLimitedDouble(WINDOW* win, int y, int x, string str_in, double num, double limit);
-  void printLimitedString(WINDOW* win, int y, int x, string str_in, unsigned long limit);
-  void printCompressedLimitedString(WINDOW* win, int y, int x, string str_in, unsigned long limit);
+  void printLimitedInt(WINDOW *win, int y, int x, string str_in, int num, int limit);
+  void printLimitedDouble(WINDOW *win, int y, int x, string str_in, double num, double limit);
+  void printLimitedString(WINDOW *win, int y, int x, string str_in, unsigned long limit);
+  void printCompressedLimitedString(WINDOW *win, int y, int x, string str_in, unsigned long limit);
   void printServiceResult(bool success, string msg);
   void printError(string msg);
   void printDebug(string msg);
   void printHelp();
   void printTmuxDump();
-  void printBox(WINDOW* win);
+  void printBox(WINDOW *win);
 
-  void printNoData(WINDOW* win, int y, int x);
-  void printNoData(WINDOW* win, int y, int x, string text);
-
+  void printNoData(WINDOW *win, int y, int x);
+  void printNoData(WINDOW *win, int y, int x, string text);
 
   // | ------------------------- Windows ------------------------ |
 
   void setupWindows();
 
-  void uavStateHandler(WINDOW* win);
-  void controlManagerHandler(WINDOW* win);
-  void hwApiStateHander(WINDOW* win);
-  void genericTopicHandler(WINDOW* win);
-  void nodeStatsHandler(WINDOW* win);
-  void generalInfoHandeler(WINDOW* win);
-  void stringHandler(WINDOW*);
-
+  void uavStateHandler(WINDOW *win);
+  void controlManagerHandler(WINDOW *win);
+  void hwApiStateHander(WINDOW *win);
+  void genericTopicHandler(WINDOW *win);
+  void nodeStatsHandler(WINDOW *win);
+  void generalInfoHandeler(WINDOW *win);
+  void stringHandler(WINDOW *);
 
   double general_info_window_rate_  = 1;
   double generic_topic_window_rate_ = 1;
@@ -102,55 +130,52 @@ private:
   int    _service_num_calls_ = 20;
   double _service_delay_     = 0.1;
 
-  void printCpuLoad(WINDOW* win);
-  void printCpuTemp(WINDOW* win);
-  void printCpuFreq(WINDOW* win);
-  void printMemLoad(WINDOW* win);
-  void printDiskSpace(WINDOW* win);
+  void printCpuLoad(WINDOW *win);
+  void printCpuTemp(WINDOW *win);
+  void printCpuFreq(WINDOW *win);
+  void printMemLoad(WINDOW *win);
+  void printDiskSpace(WINDOW *win);
 
   long last_idle_  = 0;
   long last_total_ = 0;
   long last_gigas_ = 0;
 
-  ros::TimerEvent tmp_event;
-
   // | ------------------------- Subscribers ------------------------ |
 
-  ros::Subscriber uav_status_subscriber_;
-  ros::Subscriber uav_status_short_subscriber_;
+  pairs_lib::SubscriberHandler<pairs_msgs::msg::UavStatus>      sh_uav_status_;
+  pairs_lib::SubscriberHandler<pairs_msgs::msg::UavStatusShort> sh_uav_status_short_;
 
   // | ------------------------- Publishers ------------------------ |
 
-  ros::Publisher gimbal_command_publisher_;
+  pairs_lib::PublisherHandler<pairs_msgs::msg::GimbalState> ph_gimbal_state_;
 
   // | ------------------------- Callbacks ------------------------- |
 
-  void uavStatusCallback(const pairs_msgs::UavStatusConstPtr&);
-  void uavStatusShortCallback(const pairs_msgs::UavStatusShortConstPtr&);
+  void callbackUavStatus(const pairs_msgs::msg::UavStatus::ConstSharedPtr msg);
+  void callbackUavStatusShort(const pairs_msgs::msg::UavStatusShort::ConstSharedPtr msg);
 
   // Custom windows
-  WINDOW* uav_state_window_;
-  WINDOW* control_manager_window_;
-  WINDOW* hw_api_state_window_;
-
+  WINDOW *uav_state_window_;
+  WINDOW *control_manager_window_;
+  WINDOW *hw_api_state_window_;
 
   /* vector<string_info> string_info_vec_; */
   vector<TopicInfo> string_topic_;
 
   // Vanilla windows
-  WINDOW* top_bar_window_;
-  WINDOW* bottom_window_;
-  WINDOW* generic_topic_window_;
-  WINDOW* node_stats_window_;
-  WINDOW* general_info_window_;
-  WINDOW* debug_window_;
-  WINDOW* sub_tmux_window_1_;
-  WINDOW* sub_tmux_window_2_;
-  WINDOW* string_window_;
+  WINDOW *top_bar_window_;
+  WINDOW *bottom_window_;
+  WINDOW *generic_topic_window_;
+  WINDOW *node_stats_window_;
+  WINDOW *general_info_window_;
+  WINDOW *debug_window_;
+  WINDOW *sub_tmux_window_1_;
+  WINDOW *sub_tmux_window_2_;
+  WINDOW *string_window_;
 
-  ros::Time bottom_window_clear_time_ = ros::Time::now();
-  ros::Time last_time_got_data_       = ros::Time::now();
-  ros::Time last_time_got_short_data_ = ros::Time::now();
+  rclcpp::Time bottom_window_clear_time_;
+  rclcpp::Time last_time_got_data_;
+  rclcpp::Time last_time_got_short_data_;
 
   unsigned long line_in_upper_menu_;
 
@@ -164,16 +189,17 @@ private:
 
   void prefillUavStatus();
 
-  void topLineHandler(WINDOW* win);
+  void topLineHandler(WINDOW *win);
 
-  void remoteHandler(int key, WINDOW* win);
-  void gimbalHandler(int key, WINDOW* win);
+  void remoteHandler(int key, WINDOW *win);
 
-  void remoteModeFly(pairs_msgs::Reference& goal);
+  void gimbalHandler(int key, WINDOW *win);
+
+  void remoteModeFly(const pairs_msgs::msg::Reference &ref_in);
 
   void setupColors(bool active);
 
-  std::string callTerminal(const char* cmd);
+  std::string callTerminal(const char *cmd);
 
   pairs_lib::Profiler profiler_;
   bool              _colorblind_mode_  = false;
@@ -196,14 +222,14 @@ private:
   // | --------------------- Service Clients -------------------- |
 
 
-  pairs_lib::ServiceClientHandler<pairs_msgs::ReferenceStampedSrv>    service_goto_reference_;
-  pairs_lib::ServiceClientHandler<pairs_msgs::TrajectoryReferenceSrv> service_trajectory_reference_;
-  pairs_lib::ServiceClientHandler<pairs_msgs::String>                 service_set_constraints_;
-  pairs_lib::ServiceClientHandler<pairs_msgs::String>                 service_set_gains_;
-  pairs_lib::ServiceClientHandler<pairs_msgs::String>                 service_set_controller_;
-  pairs_lib::ServiceClientHandler<pairs_msgs::String>                 service_set_tracker_;
-  pairs_lib::ServiceClientHandler<pairs_msgs::String>                 service_set_estimator_;
-  pairs_lib::ServiceClientHandler<std_srvs::Trigger>                service_hover_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::ReferenceStampedSrv>    service_goto_reference_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::TrajectoryReferenceSrv> service_trajectory_reference_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>                 service_set_constraints_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>                 service_set_gains_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>                 service_set_controller_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>                 service_set_tracker_;
+  pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>                 service_set_estimator_;
+  pairs_lib::ServiceClientHandler<std_srvs::srv::Trigger>                service_hover_;
 
   // | -------------------- UAV configuration ------------------- |
 
@@ -241,9 +267,9 @@ private:
 
   string old_constraints;
 
-  pairs_msgs::GimbalState gimbal_command;
-  const uint16_t        gimbal_max = 2000;
-  const uint16_t        gimbal_min = 1000;
+  pairs_msgs::msg::GimbalState gimbal_command;
+  const uint16_t             gimbal_max = 2000;
+  const uint16_t             gimbal_min = 1000;
 
   std::unique_ptr<pairs_lib::Transformer> transformer_;
 
@@ -263,7 +289,7 @@ private:
   status_state state = STANDARD;
   int          cols_, lines_;
 
-  bool initialized_ = false;
+  std::atomic<bool> initialized_ = false;
 
   bool             mini_ = false;
   std::vector<int> selected_tmux_window_;
@@ -275,21 +301,69 @@ private:
 
 /* Status() //{ */
 
-Status::Status() {
+Status::Status() : Node("pairs_status_menu") {
 
-  // initialize node and create no handle
-  nh_ = ros::NodeHandle("~");
+  initscr();
+  start_color();
+  cbreak();
+  noecho();
+  clear();
+  nodelay(stdscr, true);
+  keypad(stdscr, true);
+  timeout(0);
+  curs_set(0); // disable cursor
+  set_escdelay(0);
+  use_default_colors();
+
+  attron(A_BOLD);
+
+  initialize();
+}
+
+//}
+
+/* initialize() //{ */
+
+void Status::initialize() {
+
+  node_  = this_node_ptr();
+  clock_ = node_->get_clock();
+
+  cbkgrp_subs_   = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  cbkgrp_timers_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  cbkgrp_sc_     = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
   // | ---------------------- Param loader ---------------------- |
 
+  bottom_window_clear_time_ = rclcpp::Time(0, 0, clock_->get_clock_type());
+  last_time_got_data_       = rclcpp::Time(0, 0, clock_->get_clock_type());
+  last_time_got_short_data_ = rclcpp::Time(0, 0, clock_->get_clock_type());
+
   prefillUavStatus();
 
-  pairs_lib::ParamLoader param_loader(nh_, "Status");
+  pairs_lib::ParamLoader param_loader(node_);
+
+  std::string custom_config_path;
+
+  param_loader.loadParam("custom_config", custom_config_path);
+
+  if (custom_config_path != "") {
+    param_loader.addYamlFile(custom_config_path);
+  }
+
+  std::string platform_config_path;
+
+  param_loader.loadParam("platform_config", platform_config_path);
+
+  if (platform_config_path != "") {
+    param_loader.addYamlFile(platform_config_path);
+  }
+
+  param_loader.addYamlFileFromParam("config_public");
 
   param_loader.loadParam("pwd", _pwd_);
 
   param_loader.loadParam("colorscheme", _colorscheme_);
-  param_loader.loadParam("rainbow", _rainbow_, false);
 
   param_loader.loadParam("pairs_uav_status/turbo_remote_constraints", _turbo_remote_constraints_);
 
@@ -299,41 +373,70 @@ Status::Status() {
   param_loader.loadParam("pairs_uav_status/start_minimized", mini_);
 
   if (!param_loader.loadedSuccessfully()) {
-    ROS_ERROR("[Status]: Could not load all parameters!");
-    ros::shutdown();
+    RCLCPP_ERROR(node_->get_logger(), "Could not load all parameters!");
+    rclcpp::shutdown();
+    exit(1);
   } else {
-    ROS_INFO("[Status]: All params loaded!");
+    RCLCPP_INFO(node_->get_logger(), "All params loaded!");
   }
 
   // | ------------------------- Timers ------------------------- |
 
-  status_timer_fast_ = nh_.createTimer(ros::Rate(20), &Status::statusTimerFast, this);
-  status_timer_slow_ = nh_.createTimer(ros::Rate(1), &Status::statusTimerSlow, this);
-  resize_timer_      = nh_.createTimer(ros::Rate(1), &Status::resizeTimer, this);
+  pairs_lib::TimerHandlerOptions timer_opts_start;
+
+  timer_opts_start.node           = node_;
+  timer_opts_start.autostart      = true;
+  timer_opts_start.callback_group = cbkgrp_timers_;
+
+  {
+    std::function<void()> callback_fcn = std::bind(&Status::timerStatusFast, this);
+
+    timer_status_fast_ = std::make_shared<TimerType>(timer_opts_start, rclcpp::Rate(20.0, clock_), callback_fcn);
+  }
+
+  {
+    std::function<void()> callback_fcn = std::bind(&Status::timerStatusSlow, this);
+
+    timer_status_slow_ = std::make_shared<TimerType>(timer_opts_start, rclcpp::Rate(1.0, clock_), callback_fcn);
+  }
+
+  {
+    std::function<void()> callback_fcn = std::bind(&Status::timerResize, this);
+
+    timer_resize_ = std::make_shared<TimerType>(timer_opts_start, rclcpp::Rate(1.0, clock_), callback_fcn);
+  }
 
   // | ------------------------ Subscribers ------------------------ |
 
-  uav_status_subscriber_       = nh_.subscribe("uav_status_in", 10, &Status::uavStatusCallback, this, ros::TransportHints().tcpNoDelay());
-  uav_status_short_subscriber_ = nh_.subscribe("uav_status_short_in", 10, &Status::uavStatusShortCallback, this, ros::TransportHints().tcpNoDelay());
+  pairs_lib::SubscriberHandlerOptions shopts;
+  shopts.node                                = node_;
+  shopts.no_message_timeout                  = pairs_lib::no_timeout;
+  shopts.threadsafe                          = true;
+  shopts.autostart                           = true;
+  shopts.subscription_options.callback_group = cbkgrp_subs_;
+
+  sh_uav_status_       = pairs_lib::SubscriberHandler<pairs_msgs::msg::UavStatus>(shopts, "~/uav_status_in", &Status::callbackUavStatus, this);
+  sh_uav_status_short_ = pairs_lib::SubscriberHandler<pairs_msgs::msg::UavStatusShort>(shopts, "~/uav_status_short_in", &Status::callbackUavStatusShort, this);
 
   // | ------------------------ Publishers ------------------------ |
 
-  gimbal_command_publisher_ = nh_.advertise<pairs_msgs::GimbalState>("gimbal_command_out", 1);
+  ph_gimbal_state_ = pairs_lib::PublisherHandler<pairs_msgs::msg::GimbalState>(node_, "~/gimbal_command_out");
 
-  // | ------------------------ Services ------------------------ |
+  // | --------------------- service clients -------------------- |
 
-  service_goto_reference_       = pairs_lib::ServiceClientHandler<pairs_msgs::ReferenceStampedSrv>(nh_, "reference_out");
-  service_trajectory_reference_ = pairs_lib::ServiceClientHandler<pairs_msgs::TrajectoryReferenceSrv>(nh_, "trajectory_reference_out");
-  service_set_constraints_      = pairs_lib::ServiceClientHandler<pairs_msgs::String>(nh_, "set_constraints_out");
-  service_set_gains_            = pairs_lib::ServiceClientHandler<pairs_msgs::String>(nh_, "set_gains_out");
-  service_set_controller_       = pairs_lib::ServiceClientHandler<pairs_msgs::String>(nh_, "set_controller_out");
-  service_set_tracker_          = pairs_lib::ServiceClientHandler<pairs_msgs::String>(nh_, "set_tracker_out");
-  service_set_estimator_        = pairs_lib::ServiceClientHandler<pairs_msgs::String>(nh_, "set_estimator_out");
-  service_hover_                = pairs_lib::ServiceClientHandler<std_srvs::Trigger>(nh_, "hover_out");
+  service_goto_reference_       = pairs_lib::ServiceClientHandler<pairs_msgs::srv::ReferenceStampedSrv>(node_, "~/reference_out", cbkgrp_sc_);
+  service_trajectory_reference_ = pairs_lib::ServiceClientHandler<pairs_msgs::srv::TrajectoryReferenceSrv>(node_, "~/trajectory_reference_out", cbkgrp_sc_);
+  service_set_constraints_      = pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>(node_, "~/set_constraints_out", cbkgrp_sc_);
+  service_set_gains_            = pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>(node_, "~/set_gains_out", cbkgrp_sc_);
+  service_set_controller_       = pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>(node_, "~/set_controller_out", cbkgrp_sc_);
+  service_set_tracker_          = pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>(node_, "~/set_tracker_out", cbkgrp_sc_);
+  service_set_estimator_        = pairs_lib::ServiceClientHandler<pairs_msgs::srv::String>(node_, "~/set_estimator_out", cbkgrp_sc_);
+  service_hover_                = pairs_lib::ServiceClientHandler<std_srvs::srv::Trigger>(node_, "~/hover_out", cbkgrp_sc_);
+
   // pairs_lib profiler
-  profiler_ = pairs_lib::Profiler(nh_, "Status", _profiler_enabled_);
+  profiler_ = pairs_lib::Profiler(node_, "Status", _profiler_enabled_);
 
-  transformer_ = std::make_unique<pairs_lib::Transformer>(nh_, "UavStatus");
+  transformer_ = std::make_unique<pairs_lib::Transformer>(node_);
   transformer_->retryLookupNewest(true);
 
   // Loads the default GoTo value
@@ -357,28 +460,37 @@ Status::Status() {
   _display_config_filename_ = _pwd_ + "/.pairs_status_display_config~";
 
   if (boost::filesystem::exists(_display_config_filename_)) {
+
     selected_tmux_window_.clear();
-    ifstream    file(_display_config_filename_);
+
+    std::ifstream file(_display_config_filename_);
+
     std::string line;
+
     for (int i = 0; i < MAX_SELECTED_TMUX_WINDOWS; i++) {
+
       getline(file, line);
+
       try {
         selected_tmux_window_.push_back(stoi(line));
       }
-      catch (const invalid_argument& e) {
+      catch (const invalid_argument &e) {
       }
     }
+
     file.close();
+
     setupDisplayText();
   }
 
   initialized_ = true;
-  ROS_INFO("[Status]: Node initialized!");
+
+  RCLCPP_INFO(node_->get_logger(), "initialized");
 }
 
 //}
 
-/* setupWindows //{ */
+/* setupWindows() //{ */
 
 void Status::setupWindows() {
 
@@ -391,20 +503,20 @@ void Status::setupWindows() {
   std::vector<std::string> results;
   boost::split(results, response, [](char c) { return c == 'x'; });
 
-  int cols, lines;
+  /* int cols, lines; */
 
-  try {
-    cols  = stoi(results[0]);
-    lines = stoi(results[1]);
-  }
+  /* try { */
+  /*   cols  = stoi(results[0]); */
+  /*   lines = stoi(results[1]); */
+  /* } */
 
-  catch (const invalid_argument& e) {
-    cols  = 0;
-    lines = 0;
-  }
-
+  /* catch (const invalid_argument& e) { */
+  /*   cols  = 0; */
+  /*   lines = 0; */
+  /* } */
 
   if (mini_) {
+
     control_manager_window_ = newwin(4, 9, 1, 1);
     uav_state_window_       = newwin(6, 9, 5, 1);
     top_bar_window_         = newwin(1, 140, 0, 1);
@@ -416,6 +528,7 @@ void Status::setupWindows() {
     bottom_window_          = newwin(1, 120, 11, 1);
 
   } else {
+
     uav_state_window_       = newwin(7, 26, 5, 1);
     control_manager_window_ = newwin(4, 26, 1, 1);
     hw_api_state_window_    = newwin(7, 25, 5, 27);
@@ -436,18 +549,18 @@ void Status::setupWindows() {
   setupColors(have_data_);
 }
 
-
 //}
 
-/* resizeTimer //{ */
+/* timerResize() //{ */
 
-void Status::resizeTimer([[maybe_unused]] const ros::TimerEvent& event) {
+void Status::timerResize() {
 
   if (!initialized_) {
     return;
   }
 
   if (updateTermSize()) {
+
     if (cols_ > 30) {
       resize_term(lines_, cols_);
       setupWindows();
@@ -455,18 +568,19 @@ void Status::resizeTimer([[maybe_unused]] const ros::TimerEvent& event) {
   }
 }
 
-
 //}
 
-/* resizeTimer //{ */
+/* updateTermSize() //{ */
 
 bool Status::updateTermSize() {
 
   bool changed = false;
 
-  std::string              command  = "tmux list-panes -F '#{pane_width}x#{pane_height}'";
-  std::string              response = callTerminal(command.c_str());
+  std::string command  = "tmux list-panes -F '#{pane_width}x#{pane_height}'";
+  std::string response = callTerminal(command.c_str());
+
   std::vector<std::string> results;
+
   boost::split(results, response, [](char c) { return c == 'x'; });
 
   int cols, lines;
@@ -476,7 +590,7 @@ bool Status::updateTermSize() {
     lines = stoi(results[1]);
   }
 
-  catch (const invalid_argument& e) {
+  catch (const invalid_argument &e) {
     cols  = 0;
     lines = 0;
   }
@@ -486,15 +600,16 @@ bool Status::updateTermSize() {
     cols_   = cols;
     changed = true;
   }
+
   return (changed);
 }
 
 
 //}
 
-/* statusTimerFast //{ */
+/* timerStatusFast() //{ */
 
-void Status::statusTimerFast([[maybe_unused]] const ros::TimerEvent& event) {
+void Status::timerStatusFast() {
 
   if (!initialized_) {
     return;
@@ -519,8 +634,7 @@ void Status::statusTimerFast([[maybe_unused]] const ros::TimerEvent& event) {
     uavStateHandler(uav_state_window_);
   }
 
-
-  if ((ros::Time::now() - bottom_window_clear_time_).toSec() > 3.0) {
+  if ((clock_->now() - bottom_window_clear_time_).seconds() > 3.0) {
     werase(bottom_window_);
   }
 
@@ -529,120 +643,187 @@ void Status::statusTimerFast([[maybe_unused]] const ros::TimerEvent& event) {
 
   switch (state) {
 
-    case STANDARD:
+    /* STANDARD //{ */
 
-      switch (key_in) {
+  case STANDARD: {
 
-        case 'R':
+    switch (key_in) {
 
+      /* R //{ */
 
-        {
-          std::scoped_lock lock(mutex_status_msg_);
-          is_flying_normally_ = uav_status_.flying_normally;
+    case 'R': {
+
+      {
+        std::scoped_lock lock(mutex_status_msg_);
+        is_flying_normally_ = uav_status_.flying_normally;
+      }
+
+      if (is_flying_normally_) {
+        remote_hover_ = false;
+        state         = REMOTE;
+      }
+
+      break;
+    }
+
+      //}
+
+      /* G //{ */
+
+    case 'G': {
+
+      gimbal_command.fpv_mode    = true;
+      gimbal_command.is_on       = true;
+      gimbal_command.gimbal_pan  = 1500;
+      gimbal_command.gimbal_tilt = 1500;
+      state                      = GIMBAL;
+      break;
+
+    case 'm':
+      setupMainMenu();
+      state = MAIN_MENU;
+      break;
+
+    case 'g':
+      setupGotoMenu();
+      state = GOTO_MENU;
+      break;
+
+    case 'h':
+      help_active_ = !help_active_;
+      break;
+
+    case 'M':
+      mini_ = !mini_;
+      setupWindows();
+      timerStatusFast();
+      timerStatusSlow();
+      break;
+
+    case 'D':
+      setupDisplayMenu();
+      state = DISPLAY_MENU;
+      break;
+
+    default:
+      flushinp();
+      break;
+    }
+    }
+
+    //}
+
+    break;
+  }
+
+    //}
+
+    /* REMOTE //{ */
+
+  case REMOTE: {
+
+    flushinp();
+    remoteHandler(key_in, top_bar_window_);
+
+    if (key_in == 'R' || key_in == KEY_ESC) {
+
+      if (turbo_remote_) {
+
+        turbo_remote_ = false;
+
+        auto request = std::make_shared<pairs_msgs::srv::String::Request>();
+
+        request->value = old_constraints;
+
+        auto response = service_set_constraints_.callSync(request);
+
+        if (response) {
+          printServiceResult(response.value()->success, response.value()->message);
+        } else {
+          printServiceResult(false, "service could not be called");
         }
-
-          if (is_flying_normally_) {
-            remote_hover_ = false;
-            state         = REMOTE;
-          }
-          break;
-
-        case 'G':
-
-          gimbal_command.fpv_mode    = true;
-          gimbal_command.is_on       = true;
-          gimbal_command.gimbal_pan  = 1500;
-          gimbal_command.gimbal_tilt = 1500;
-          state                      = GIMBAL;
-          break;
-
-        case 'm':
-          setupMainMenu();
-          state = MAIN_MENU;
-          break;
-
-        case 'g':
-          setupGotoMenu();
-          state = GOTO_MENU;
-          break;
-
-        case 'h':
-          help_active_ = !help_active_;
-          break;
-
-        case 'M':
-          mini_ = !mini_;
-          setupWindows();
-          statusTimerFast(tmp_event);
-          statusTimerSlow(tmp_event);
-          break;
-
-        case 'D':
-          setupDisplayMenu();
-          state = DISPLAY_MENU;
-          break;
-
-        default:
-          flushinp();
-          break;
       }
 
-      break;
+      state = STANDARD;
+    }
 
-    case REMOTE:
-      flushinp();
-      remoteHandler(key_in, top_bar_window_);
-      if (key_in == 'R' || key_in == KEY_ESC) {
+    break;
+  }
 
-        if (turbo_remote_) {
+    //}
 
-          turbo_remote_ = false;
-          pairs_msgs::String string_service;
-          string_service.request.value = old_constraints;
-          service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_);
-          printServiceResult(string_service.response.success, string_service.response.message);
-        }
+    /* GIMBAL //{ */
 
-        state = STANDARD;
-      }
-      break;
+  case GIMBAL: {
 
-    case GIMBAL:
-      flushinp();
-      gimbalHandler(key_in, top_bar_window_);
-      if (key_in == 'G' || key_in == KEY_ESC) {
-        state = STANDARD;
-      }
-      break;
+    flushinp();
 
-    case MAIN_MENU:
-      flushinp();
-      if (mainMenuHandler(key_in)) {
-        menu_vec_.clear();
-        submenu_vec_.clear();
-        wnoutrefresh(debug_window_);
-        wnoutrefresh(bottom_window_);
-        state = STANDARD;
-      }
-      break;
+    gimbalHandler(key_in, top_bar_window_);
 
-    case GOTO_MENU:
-      flushinp();
-      if (gotoMenuHandler(key_in)) {
-        menu_vec_.clear();
-        submenu_vec_.clear();
-        state = STANDARD;
-      }
-      break;
+    if (key_in == 'G' || key_in == KEY_ESC) {
+      state = STANDARD;
+    }
 
-    case DISPLAY_MENU:
-      flushinp();
-      if (displayMenuHandler(key_in)) {
-        menu_vec_.clear();
-        submenu_vec_.clear();
-        state = STANDARD;
-      }
-      break;
+    break;
+  }
+
+    //}
+
+    /* MAIN_MENU //{ */
+
+  case MAIN_MENU: {
+
+    flushinp();
+
+    if (mainMenuHandler(key_in)) {
+
+      menu_vec_.clear();
+      submenu_vec_.clear();
+
+      wnoutrefresh(debug_window_);
+      wnoutrefresh(bottom_window_);
+
+      state = STANDARD;
+    }
+
+    break;
+  }
+
+    //}
+
+    /* GOTO_MENU //{ */
+
+  case GOTO_MENU: {
+
+    flushinp();
+
+    if (gotoMenuHandler(key_in)) {
+      menu_vec_.clear();
+      submenu_vec_.clear();
+      state = STANDARD;
+    }
+
+    break;
+  }
+
+    //}
+
+    /* DISPLAY_MENU //{ */
+
+  case DISPLAY_MENU: {
+
+    flushinp();
+
+    if (displayMenuHandler(key_in)) {
+      menu_vec_.clear();
+      submenu_vec_.clear();
+      state = STANDARD;
+    }
+
+    break;
+  }
+
+    //}
   }
 
   /* if (state == STANDARD) { */
@@ -655,19 +836,24 @@ void Status::statusTimerFast([[maybe_unused]] const ros::TimerEvent& event) {
 
   if (state != MAIN_MENU && state != GOTO_MENU && state != DISPLAY_MENU) {
     wnoutrefresh(bottom_window_);
+    /* wrefresh(bottom_window_); */
   }
 
   wnoutrefresh(top_bar_window_);
+  /* wrefresh(top_bar_window_); */
+
+  /* refresh(); */
 
   doupdate();
-}
 
+  /* fflush(stdout); */
+}
 
 //}
 
-/* statusTimerSlow //{ */
+/* timerStatusSlow() //{ */
 
-void Status::statusTimerSlow([[maybe_unused]] const ros::TimerEvent& event) {
+void Status::timerStatusSlow() {
 
   if (!initialized_) {
     return;
@@ -680,18 +866,22 @@ void Status::statusTimerSlow([[maybe_unused]] const ros::TimerEvent& event) {
     pairs_lib::Routine profiler_routine = profiler_.createRoutine("hwApiStateHander");
     hwApiStateHander(hw_api_state_window_);
   }
+
   {
     pairs_lib::Routine profiler_routine = profiler_.createRoutine("controlManagerHandler");
     controlManagerHandler(control_manager_window_);
   }
+
   {
     pairs_lib::Routine profiler_routine = profiler_.createRoutine("genericTopicHandler");
     genericTopicHandler(generic_topic_window_);
   }
+
   if (!mini_) {
     pairs_lib::Routine profiler_routine = profiler_.createRoutine("nodeStatsHandler");
     nodeStatsHandler(node_stats_window_);
   }
+
   {
     pairs_lib::Routine profiler_routine = profiler_.createRoutine("stringHandler");
     stringHandler(string_window_);
@@ -702,7 +892,6 @@ void Status::statusTimerSlow([[maybe_unused]] const ros::TimerEvent& event) {
     generalInfoHandeler(general_info_window_);
   }
 }
-
 
 //}
 
@@ -722,174 +911,219 @@ bool Status::mainMenuHandler(int key_in) {
     optional<tuple<int, int>> ret;
 
     switch (submenu_vec_[0].getId()) {
-      case 0:
-        // TRIGGER CONFIRMATION
-        ret = submenu_vec_[0].iterate(key_in, true);
 
-        if (ret.has_value()) {
+    case 0:
 
-          int line = get<0>(ret.value());
-          int key  = get<1>(ret.value());
+      // TRIGGER CONFIRMATION
+      ret = submenu_vec_[0].iterate(key_in, true);
 
-          if (line == 666 && key == 666) {
+      if (ret.has_value()) {
 
-            submenu_vec_.clear();
-            return false;
+        int line = get<0>(ret.value());
+        int key  = get<1>(ret.value());
 
-          } else if (key == KEY_ENT) {
+        if (line == 666 && key == 666) {
 
-            if (line == 1) {
+          submenu_vec_.clear();
+          return false;
 
-              std_srvs::Trigger trig;
-              service_vec_[line_in_upper_menu_].service_client.call(trig, _service_num_calls_, _service_delay_);
-              printServiceResult(trig.response.success, trig.response.message);
+        } else if (key == KEY_ENT) {
 
-              submenu_vec_.clear();
-              return true;
+          if (line == 1) {
 
+            auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+
+            auto response = service_vec_[line_in_upper_menu_].service_client.callSync(request);
+
+            if (response) {
+              printServiceResult(response.value()->success, response.value()->message);
             } else {
-
-              submenu_vec_.clear();
-              return false;
+              printServiceResult(false, "service could not be called");
             }
-          }
-        }
-        break;
 
-      case 1:
-        // CONSTRAINTS
-        ret = submenu_vec_[0].iterate(constraints_text_, key_in, true);
+            submenu_vec_.clear();
 
-        if (ret.has_value()) {
+            return true;
 
-          int line = get<0>(ret.value());
-          int key  = get<1>(ret.value());
-
-          if (line == 666 && key == 666) {
+          } else {
 
             submenu_vec_.clear();
             return false;
-
-          } else if (key == KEY_ENT) {
-
-            pairs_msgs::String string_service;
-            string_service.request.value = constraints_text_[line];
-            service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_);
-            printServiceResult(string_service.response.success, string_service.response.message);
-
-            submenu_vec_.clear();
-            return true;
           }
         }
-        break;
+      }
+      break;
 
-      case 2:
-        // GAINS
-        ret = submenu_vec_[0].iterate(gains_text_, key_in, true);
+    case 1:
+      // CONSTRAINTS
+      ret = submenu_vec_[0].iterate(constraints_text_, key_in, true);
 
-        if (ret.has_value()) {
+      if (ret.has_value()) {
 
-          int line = get<0>(ret.value());
-          int key  = get<1>(ret.value());
+        int line = get<0>(ret.value());
+        int key  = get<1>(ret.value());
 
-          if (line == 666 && key == 666) {
+        if (line == 666 && key == 666) {
 
-            submenu_vec_.clear();
-            return false;
+          submenu_vec_.clear();
+          return false;
 
-          } else if (key == KEY_ENT) {
+        } else if (key == KEY_ENT) {
 
-            pairs_msgs::String string_service;
-            string_service.request.value = gains_text_[line];
-            service_set_gains_.call(string_service, _service_num_calls_, _service_delay_);
-            printServiceResult(string_service.response.success, string_service.response.message);
+          auto request = std::make_shared<pairs_msgs::srv::String::Request>();
 
-            submenu_vec_.clear();
-            return true;
+          request->value = constraints_text_[line];
+
+          auto response = service_set_constraints_.callSync(request);
+
+          if (response) {
+            printServiceResult(response.value()->success, response.value()->message);
+          } else {
+            printServiceResult(false, "service could not be called");
           }
+
+          submenu_vec_.clear();
+
+          return true;
         }
-        break;
+      }
+      break;
 
-      case 3:
-        // CONTROLLERS
-        ret = submenu_vec_[0].iterate(controllers_text_, key_in, true);
+    case 2:
+      // GAINS
+      ret = submenu_vec_[0].iterate(gains_text_, key_in, true);
 
-        if (ret.has_value()) {
+      if (ret.has_value()) {
 
-          int line = get<0>(ret.value());
-          int key  = get<1>(ret.value());
+        int line = get<0>(ret.value());
+        int key  = get<1>(ret.value());
 
-          if (line == 666 && key == 666) {
+        if (line == 666 && key == 666) {
 
-            submenu_vec_.clear();
-            return false;
+          submenu_vec_.clear();
+          return false;
 
-          } else if (key == KEY_ENT) {
+        } else if (key == KEY_ENT) {
 
-            pairs_msgs::String string_service;
-            string_service.request.value = controllers_text_[line];
-            service_set_controller_.call(string_service, _service_num_calls_, _service_delay_);
-            printServiceResult(string_service.response.success, string_service.response.message);
+          auto request = std::make_shared<pairs_msgs::srv::String::Request>();
 
-            submenu_vec_.clear();
-            return true;
+          request->value = gains_text_[line];
+
+          auto response = service_set_gains_.callSync(request);
+
+          if (response) {
+            printServiceResult(response.value()->success, response.value()->message);
+          } else {
+            printServiceResult(false, "service could not be called");
           }
+
+          submenu_vec_.clear();
+          return true;
         }
-        break;
+      }
+      break;
 
-      case 4:
-        // TRACKERS
-        ret = submenu_vec_[0].iterate(trackers_text_, key_in, true);
+    case 3:
+      // CONTROLLERS
+      ret = submenu_vec_[0].iterate(controllers_text_, key_in, true);
 
-        if (ret.has_value()) {
+      if (ret.has_value()) {
 
-          int line = get<0>(ret.value());
-          int key  = get<1>(ret.value());
+        int line = get<0>(ret.value());
+        int key  = get<1>(ret.value());
 
-          if (line == 666 && key == 666) {
+        if (line == 666 && key == 666) {
 
-            submenu_vec_.clear();
-            return false;
+          submenu_vec_.clear();
+          return false;
 
-          } else if (key == KEY_ENT) {
+        } else if (key == KEY_ENT) {
 
-            pairs_msgs::String string_service;
-            string_service.request.value = trackers_text_[line];
-            service_set_tracker_.call(string_service, _service_num_calls_, _service_delay_);
-            printServiceResult(string_service.response.success, string_service.response.message);
+          auto request = std::make_shared<pairs_msgs::srv::String::Request>();
 
-            submenu_vec_.clear();
-            return true;
+          request->value = controllers_text_[line];
+
+          auto response = service_set_controller_.callSync(request);
+
+          if (response) {
+            printServiceResult(response.value()->success, response.value()->message);
+          } else {
+            printServiceResult(false, "service could not be called");
           }
+
+          submenu_vec_.clear();
+          return true;
         }
-        break;
+      }
+      break;
 
-      case 5:
-        // Odometry source
-        ret = submenu_vec_[0].iterate(odometry_lat_sources_text_, key_in, true);
+    case 4:
+      // TRACKERS
+      ret = submenu_vec_[0].iterate(trackers_text_, key_in, true);
 
-        if (ret.has_value()) {
+      if (ret.has_value()) {
 
-          int line = get<0>(ret.value());
-          int key  = get<1>(ret.value());
+        int line = get<0>(ret.value());
+        int key  = get<1>(ret.value());
 
-          if (line == 666 && key == 666) {
+        if (line == 666 && key == 666) {
 
-            submenu_vec_.clear();
-            return false;
+          submenu_vec_.clear();
+          return false;
 
-          } else if (key == KEY_ENT) {
+        } else if (key == KEY_ENT) {
 
-            pairs_msgs::String string_service;
-            string_service.request.value = odometry_lat_sources_text_[line];
-            service_set_estimator_.call(string_service, _service_num_calls_, _service_delay_);
-            printServiceResult(string_service.response.success, string_service.response.message);
+          auto request = std::make_shared<pairs_msgs::srv::String::Request>();
 
-            submenu_vec_.clear();
-            return true;
+          request->value = trackers_text_[line];
+
+          auto response = service_set_tracker_.callSync(request);
+
+          if (response) {
+            printServiceResult(response.value()->success, response.value()->message);
+          } else {
+            printServiceResult(false, "service could not be called");
           }
+
+          submenu_vec_.clear();
+          return true;
         }
-        break;
+      }
+      break;
+
+    case 5:
+      // Odometry source
+      ret = submenu_vec_[0].iterate(odometry_lat_sources_text_, key_in, true);
+
+      if (ret.has_value()) {
+
+        int line = get<0>(ret.value());
+        int key  = get<1>(ret.value());
+
+        if (line == 666 && key == 666) {
+
+          submenu_vec_.clear();
+          return false;
+
+        } else if (key == KEY_ENT) {
+
+          auto request = std::make_shared<pairs_msgs::srv::String::Request>();
+
+          request->value = odometry_lat_sources_text_[line];
+
+          auto response = service_set_estimator_.callSync(request);
+
+          if (response) {
+            printServiceResult(response.value()->success, response.value()->message);
+          } else {
+            printServiceResult(false, "service could not be called");
+          }
+
+          submenu_vec_.clear();
+          return true;
+        }
+      }
+      break;
     }
 
     return false;
@@ -917,10 +1151,10 @@ bool Status::mainMenuHandler(int key_in) {
 
         if (line < service_vec_.size()) {
 
-          int x;
-          int y;
-          int rows;
-          int cols;
+          int                  x;
+          int                  y;
+          [[maybe_unused]] int rows;
+          int                  cols;
 
           line_in_upper_menu_ = line;
 
@@ -943,10 +1177,10 @@ bool Status::mainMenuHandler(int key_in) {
 
           if (!constraints_text_.empty()) {
 
-            int x;
-            int y;
-            int rows;
-            int cols;
+            int                  x;
+            int                  y;
+            [[maybe_unused]] int rows;
+            int                  cols;
 
             getyx(menu_vec_[0].getWin(), x, y);
             getmaxyx(menu_vec_[0].getWin(), rows, cols);
@@ -965,10 +1199,10 @@ bool Status::mainMenuHandler(int key_in) {
 
           if (!gains_text_.empty()) {
 
-            int x;
-            int y;
-            int rows;
-            int cols;
+            int                  x;
+            int                  y;
+            [[maybe_unused]] int rows;
+            int                  cols;
 
             getyx(menu_vec_[0].getWin(), x, y);
             getmaxyx(menu_vec_[0].getWin(), rows, cols);
@@ -987,10 +1221,10 @@ bool Status::mainMenuHandler(int key_in) {
 
           if (!controllers_text_.empty()) {
 
-            int x;
-            int y;
-            int rows;
-            int cols;
+            int                  x;
+            int                  y;
+            [[maybe_unused]] int rows;
+            int                  cols;
 
             getyx(menu_vec_[0].getWin(), x, y);
             getmaxyx(menu_vec_[0].getWin(), rows, cols);
@@ -1009,10 +1243,10 @@ bool Status::mainMenuHandler(int key_in) {
 
           if (!trackers_text_.empty()) {
 
-            int x;
-            int y;
-            int rows;
-            int cols;
+            int                  x;
+            int                  y;
+            [[maybe_unused]] int rows;
+            int                  cols;
 
             getyx(menu_vec_[0].getWin(), x, y);
             getmaxyx(menu_vec_[0].getWin(), rows, cols);
@@ -1031,10 +1265,10 @@ bool Status::mainMenuHandler(int key_in) {
 
           if (!odometry_lat_sources_text_.empty()) {
 
-            int x;
-            int y;
-            int rows;
-            int cols;
+            int                  x;
+            int                  y;
+            [[maybe_unused]] int rows;
+            int                  cols;
 
             getyx(menu_vec_[0].getWin(), x, y);
             getmaxyx(menu_vec_[0].getWin(), rows, cols);
@@ -1078,23 +1312,25 @@ bool Status::gotoMenuHandler(int key_in) {
       goto_double_vec_[2] = goto_menu_inputs_[2].getDouble();
       goto_double_vec_[3] = goto_menu_inputs_[3].getDouble();
 
-      pairs_msgs::ReferenceStampedSrv reference;
+      auto request = std::make_shared<pairs_msgs::srv::ReferenceStampedSrv::Request>();
 
-      reference.request.reference.position.x = goto_double_vec_[0];
-      reference.request.reference.position.y = goto_double_vec_[1];
-      reference.request.reference.position.z = goto_double_vec_[2];
-      reference.request.reference.heading    = goto_double_vec_[3];
+      request->reference.position.x = goto_double_vec_[0];
+      request->reference.position.y = goto_double_vec_[1];
+      request->reference.position.z = goto_double_vec_[2];
+      request->reference.heading    = goto_double_vec_[3];
 
       {
         std::scoped_lock lock(mutex_status_msg_);
-        reference.request.header.frame_id = uav_status_.odom_frame;
+        request->header.frame_id = uav_status_.odom_frame;
       }
 
-      reference.request.header.stamp = ros::Time::now();
+      auto response = service_goto_reference_.callSync(request);
 
-      service_goto_reference_.call(reference, _service_num_calls_, _service_delay_);
-
-      printServiceResult(reference.response.success, reference.response.message);
+      if (response) {
+        printServiceResult(response.value()->success, response.value()->message);
+      } else {
+        printServiceResult(false, "service could not be called");
+      }
 
       menu_vec_.clear();
 
@@ -1144,12 +1380,13 @@ bool Status::displayMenuHandler(int key_in) {
       if (it != selected_tmux_window_.end()) {
         display_menu_text_[line][1] = ' ';
         selected_tmux_window_.erase(it);
-      } else if (selected_tmux_window_.size() < MAX_SELECTED_TMUX_WINDOWS) {
+      } else if (int(selected_tmux_window_.size()) < MAX_SELECTED_TMUX_WINDOWS) {
         display_menu_text_[line][1] = '*';
         selected_tmux_window_.push_back(line);
       }
 
-      ofstream outputFile(_display_config_filename_, std::ofstream::out | std::ofstream::trunc);
+      std::ofstream outputFile(_display_config_filename_, std::ofstream::out | std::ofstream::trunc);
+
       for (size_t i = 0; i < selected_tmux_window_.size(); i++) {
         outputFile << selected_tmux_window_[i] << '\n';
       }
@@ -1165,7 +1402,7 @@ bool Status::displayMenuHandler(int key_in) {
 
 /* remoteHandler() //{ */
 
-void Status::remoteHandler(int key, WINDOW* win) {
+void Status::remoteHandler(int key, WINDOW *win) {
 
   if (_light_) {
     wattron(win, A_STANDOUT);
@@ -1205,9 +1442,8 @@ void Status::remoteHandler(int key, WINDOW* win) {
 
   wattroff(win, COLOR_PAIR(RED));
 
-  pairs_msgs::Reference reference;
-  pairs_msgs::String    string_service;
-  std_srvs::Trigger   trig;
+  pairs_msgs::msg::Reference       reference;
+  pairs_msgs::srv::String::Request string_service;
 
   reference.position.x = 0.0;
   reference.position.y = 0.0;
@@ -1216,158 +1452,182 @@ void Status::remoteHandler(int key, WINDOW* win) {
 
   switch (key) {
 
-    case 'w':
-    case 'k':
-    case KEY_UP:
-      reference.position.x = 2.0;
+  case 'w':
+  case 'k':
+  case KEY_UP:
+    reference.position.x = 2.0;
 
-      if (turbo_remote_) {
-        reference.position.x = 5.0;
-      }
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    if (turbo_remote_) {
+      reference.position.x = 5.0;
+    }
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 's':
-    case 'j':
-    case KEY_DOWN:
-      reference.position.x = -2.0;
+  case 's':
+  case 'j':
+  case KEY_DOWN:
+    reference.position.x = -2.0;
 
-      if (turbo_remote_) {
-        reference.position.x = -5.0;
-      }
+    if (turbo_remote_) {
+      reference.position.x = -5.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'a':
-    case 'h':
-    case KEY_LEFT:
-      reference.position.y = 2.0;
+  case 'a':
+  case 'h':
+  case KEY_LEFT:
+    reference.position.y = 2.0;
 
-      if (turbo_remote_) {
-        reference.position.y = 5.0;
-      }
+    if (turbo_remote_) {
+      reference.position.y = 5.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'd':
-    case 'l':
-    case KEY_RIGHT:
-      reference.position.y = -2.0;
+  case 'd':
+  case 'l':
+  case KEY_RIGHT:
+    reference.position.y = -2.0;
 
-      if (turbo_remote_) {
-        reference.position.y = -5.0;
-      }
+    if (turbo_remote_) {
+      reference.position.y = -5.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'r':
-      reference.position.z = 1.0;
+  case 'r':
+    reference.position.z = 1.0;
 
-      if (turbo_remote_) {
-        reference.position.z = 2.0;
-      }
+    if (turbo_remote_) {
+      reference.position.z = 2.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'f':
-      reference.position.z = -1.0;
+  case 'f':
+    reference.position.z = -1.0;
 
-      if (turbo_remote_) {
-        reference.position.z = -2.0;
-      }
+    if (turbo_remote_) {
+      reference.position.z = -2.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'q':
-      reference.heading = 0.5;
+  case 'q':
+    reference.heading = 0.5;
 
-      if (turbo_remote_) {
-        reference.heading = 1.0;
-      }
+    if (turbo_remote_) {
+      reference.heading = 1.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'e':
-      reference.heading = -0.5;
+  case 'e':
+    reference.heading = -0.5;
 
-      if (turbo_remote_) {
-        reference.heading = -1.0;
-      }
+    if (turbo_remote_) {
+      reference.heading = -1.0;
+    }
 
-      remoteModeFly(reference);
-      remote_hover_ = true;
-      break;
+    remoteModeFly(reference);
+    remote_hover_ = true;
+    break;
 
-    case 'T':
+  case 'T':
 
-      bool is_flying_normally_;
-
-      {
-        std::scoped_lock lock(mutex_status_msg_);
-        is_flying_normally_ = uav_status_.flying_normally;
-      }
-
-      if (is_flying_normally_) {
-
-        if (turbo_remote_) {
-
-          turbo_remote_                = false;
-          string_service.request.value = old_constraints;
-          service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_);
-          printServiceResult(string_service.response.success, string_service.response.message);
-
-        } else {
-
-          turbo_remote_ = true;
-
-          {
-            std::scoped_lock lock(mutex_status_msg_);
-            old_constraints = uav_status_.constraints[0];
-          }
-
-          string_service.request.value = _turbo_remote_constraints_;
-          service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_);
-          printServiceResult(string_service.response.success, string_service.response.message);
-        }
-      }
-
-      break;
-
-    case 'G':
-
+    bool is_flying_normally_;
 
     {
       std::scoped_lock lock(mutex_status_msg_);
       is_flying_normally_ = uav_status_.flying_normally;
     }
-      if (is_flying_normally_) {
-        remote_global_ = !remote_global_;
+
+    if (is_flying_normally_) {
+
+      if (turbo_remote_) {
+
+        turbo_remote_ = false;
+
+        auto request = std::make_shared<pairs_msgs::srv::String::Request>();
+
+        request->value = old_constraints;
+
+        auto response = service_set_constraints_.callSync(request);
+
+        if (response) {
+          printServiceResult(response.value()->success, response.value()->message);
+        } else {
+          printServiceResult(false, "service could not be called");
+        }
+
+      } else {
+
+        turbo_remote_ = true;
+
+        {
+          std::scoped_lock lock(mutex_status_msg_);
+          old_constraints = uav_status_.constraints[0];
+        }
+
+        auto request = std::make_shared<pairs_msgs::srv::String::Request>();
+
+        request->value = _turbo_remote_constraints_;
+
+        auto response = service_set_constraints_.callSync(request);
+
+        if (response) {
+          printServiceResult(response.value()->success, response.value()->message);
+        } else {
+          printServiceResult(false, "service could not be called");
+        }
       }
+    }
 
-      break;
+    break;
 
+  case 'G': {
 
-    default:
-      if (remote_hover_) {
+    {
+      std::scoped_lock lock(mutex_status_msg_);
+      is_flying_normally_ = uav_status_.flying_normally;
+    }
 
-        service_hover_.call(trig, _service_num_calls_, _service_delay_);
-        remote_hover_ = false;
-      }
-      break;
+    if (is_flying_normally_) {
+      remote_global_ = !remote_global_;
+    }
+
+    break;
   }
+
+  default: {
+
+    if (remote_hover_) {
+
+      auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+
+      service_hover_.callSync(request);
+
+      remote_hover_ = false;
+    }
+
+    break;
+  }
+  }
+
   wattroff(win, A_BOLD);
 }
 
@@ -1375,7 +1635,7 @@ void Status::remoteHandler(int key, WINDOW* win) {
 
 /* gimbalHandler() //{ */
 
-void Status::gimbalHandler(int key, WINDOW* win) {
+void Status::gimbalHandler(int key, WINDOW *win) {
 
   if (_light_) {
     wattron(win, A_STANDOUT);
@@ -1399,145 +1659,145 @@ void Status::gimbalHandler(int key, WINDOW* win) {
 
   switch (key) {
 
-    case 'w':
-    case 'k':
-    case KEY_UP:
-      gimbal_command.gimbal_tilt -= gimbal_increment;
-      break;
+  case 'w':
+  case 'k':
+  case KEY_UP:
+    gimbal_command.gimbal_tilt -= gimbal_increment;
+    break;
 
-    case 's':
-    case 'j':
-    case KEY_DOWN:
-      gimbal_command.gimbal_tilt += gimbal_increment;
-      break;
+  case 's':
+  case 'j':
+  case KEY_DOWN:
+    gimbal_command.gimbal_tilt += gimbal_increment;
+    break;
 
-    case 'a':
-    case 'h':
-    case KEY_LEFT:
-      gimbal_command.gimbal_pan -= gimbal_increment;
-      break;
+  case 'a':
+  case 'h':
+  case KEY_LEFT:
+    gimbal_command.gimbal_pan -= gimbal_increment;
+    break;
 
-    case 'd':
-    case 'l':
-    case KEY_RIGHT:
-      gimbal_command.gimbal_pan += gimbal_increment;
-      break;
+  case 'd':
+  case 'l':
+  case KEY_RIGHT:
+    gimbal_command.gimbal_pan += gimbal_increment;
+    break;
 
-    case 'm':
-      gimbal_command.fpv_mode = !gimbal_command.fpv_mode;
-      break;
+  case 'm':
+    gimbal_command.fpv_mode = !gimbal_command.fpv_mode;
+    break;
 
-    case 'o':
-      gimbal_command.is_on = !gimbal_command.is_on;
-      break;
+  case 'o':
+    gimbal_command.is_on = !gimbal_command.is_on;
+    break;
 
-    case 'r':
-      gimbal_command.is_on       = true;
-      gimbal_command.fpv_mode    = true;
-      gimbal_command.gimbal_tilt = 1500;
-      gimbal_command.gimbal_pan  = 1500;
-      break;
+  case 'r':
+    gimbal_command.is_on       = true;
+    gimbal_command.fpv_mode    = true;
+    gimbal_command.gimbal_tilt = 1500;
+    gimbal_command.gimbal_pan  = 1500;
+    break;
 
-      /* case 'r': */
-      /*   reference.position.z = 1.0; */
+    /* case 'r': */
+    /*   reference.position.z = 1.0; */
 
-      /*   if (turbo_remote_) { */
-      /*     reference.position.z = 2.0; */
-      /*   } */
+    /*   if (turbo_remote_) { */
+    /*     reference.position.z = 2.0; */
+    /*   } */
 
-      /*   remoteModeFly(reference); */
-      /*   remote_hover_ = true; */
-      /*   break; */
+    /*   remoteModeFly(reference); */
+    /*   remote_hover_ = true; */
+    /*   break; */
 
-      /* case 'f': */
-      /*   reference.position.z = -1.0; */
+    /* case 'f': */
+    /*   reference.position.z = -1.0; */
 
-      /*   if (turbo_remote_) { */
-      /*     reference.position.z = -2.0; */
-      /*   } */
+    /*   if (turbo_remote_) { */
+    /*     reference.position.z = -2.0; */
+    /*   } */
 
-      /*   remoteModeFly(reference); */
-      /*   remote_hover_ = true; */
-      /*   break; */
+    /*   remoteModeFly(reference); */
+    /*   remote_hover_ = true; */
+    /*   break; */
 
-      /* case 'q': */
-      /*   reference.heading = 0.5; */
+    /* case 'q': */
+    /*   reference.heading = 0.5; */
 
-      /*   if (turbo_remote_) { */
-      /*     reference.heading = 1.0; */
-      /*   } */
+    /*   if (turbo_remote_) { */
+    /*     reference.heading = 1.0; */
+    /*   } */
 
-      /*   remoteModeFly(reference); */
-      /*   remote_hover_ = true; */
-      /*   break; */
+    /*   remoteModeFly(reference); */
+    /*   remote_hover_ = true; */
+    /*   break; */
 
-      /* case 'e': */
-      /*   reference.heading = -0.5; */
+    /* case 'e': */
+    /*   reference.heading = -0.5; */
 
-      /*   if (turbo_remote_) { */
-      /*     reference.heading = -1.0; */
-      /*   } */
+    /*   if (turbo_remote_) { */
+    /*     reference.heading = -1.0; */
+    /*   } */
 
-      /*   remoteModeFly(reference); */
-      /*   remote_hover_ = true; */
-      /*   break; */
+    /*   remoteModeFly(reference); */
+    /*   remote_hover_ = true; */
+    /*   break; */
 
-      /* case 'T': */
+    /* case 'T': */
 
-      /*   bool is_flying_normally_; */
+    /*   bool is_flying_normally_; */
 
-      /*   { */
-      /*     std::scoped_lock lock(mutex_status_msg_); */
-      /*     is_flying_normally_ = uav_status_.flying_normally; */
-      /*   } */
+    /*   { */
+    /*     std::scoped_lock lock(mutex_status_msg_); */
+    /*     is_flying_normally_ = uav_status_.flying_normally; */
+    /*   } */
 
-      /*   if (is_flying_normally_) { */
+    /*   if (is_flying_normally_) { */
 
-      /*     if (turbo_remote_) { */
+    /*     if (turbo_remote_) { */
 
-      /*       turbo_remote_                = false; */
-      /*       string_service.request.value = old_constraints; */
-      /*       service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_); */
-      /*       printServiceResult(string_service.response.success, string_service.response.message); */
+    /*       turbo_remote_                = false; */
+    /*       string_service.request.value = old_constraints; */
+    /*       service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_); */
+    /*       printServiceResult(string_service.response.success, string_service.response.message); */
 
-      /*     } else { */
+    /*     } else { */
 
-      /*       turbo_remote_ = true; */
+    /*       turbo_remote_ = true; */
 
-      /*       { */
-      /*         std::scoped_lock lock(mutex_status_msg_); */
-      /*         old_constraints = uav_status_.constraints[0]; */
-      /*       } */
+    /*       { */
+    /*         std::scoped_lock lock(mutex_status_msg_); */
+    /*         old_constraints = uav_status_.constraints[0]; */
+    /*       } */
 
-      /*       string_service.request.value = _turbo_remote_constraints_; */
-      /*       service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_); */
-      /*       printServiceResult(string_service.response.success, string_service.response.message); */
-      /*     } */
-      /*   } */
+    /*       string_service.request.value = _turbo_remote_constraints_; */
+    /*       service_set_constraints_.call(string_service, _service_num_calls_, _service_delay_); */
+    /*       printServiceResult(string_service.response.success, string_service.response.message); */
+    /*     } */
+    /*   } */
 
-      /*   break; */
+    /*   break; */
 
-      /* case 'G': */
-
-
-      /* { */
-      /*   std::scoped_lock lock(mutex_status_msg_); */
-      /*   is_flying_normally_ = uav_status_.flying_normally; */
-      /* } */
-      /*   if (is_flying_normally_) { */
-      /*     remote_global_ = !remote_global_; */
-      /*   } */
-
-      /*   break; */
+    /* case 'G': */
 
 
-      /* default: */
-      /*   if (remote_hover_) { */
+    /* { */
+    /*   std::scoped_lock lock(mutex_status_msg_); */
+    /*   is_flying_normally_ = uav_status_.flying_normally; */
+    /* } */
+    /*   if (is_flying_normally_) { */
+    /*     remote_global_ = !remote_global_; */
+    /*   } */
 
-      /*     service_hover_.call(trig, _service_num_calls_, _service_delay_); */
-      /*     remote_hover_ = false; */
-      /*   } */
-      /*   break; */
+    /*   break; */
+
+
+    /* default: */
+    /*   if (remote_hover_) { */
+
+    /*     service_hover_.call(trig, _service_num_calls_, _service_delay_); */
+    /*     remote_hover_ = false; */
+    /*   } */
+    /*   break; */
   }
 
   if (gimbal_command.gimbal_pan > gimbal_max) {
@@ -1554,12 +1814,8 @@ void Status::gimbalHandler(int key, WINDOW* win) {
     gimbal_command.gimbal_tilt = gimbal_min;
   }
 
-  try {
-    gimbal_command_publisher_.publish(gimbal_command);
-  }
-  catch (...) {
-    ROS_ERROR("[PairsSerial]: exception caught during publishing topic %s", gimbal_command_publisher_.getTopic().c_str());
-  }
+  ph_gimbal_state_.publish(gimbal_command);
+
   wattroff(win, A_BOLD);
 }
 
@@ -1567,10 +1823,9 @@ void Status::gimbalHandler(int key, WINDOW* win) {
 
 /* remoteModeFly() //{ */
 
-void Status::remoteModeFly(pairs_msgs::Reference& ref_in) {
+void Status::remoteModeFly(const pairs_msgs::msg::Reference &ref_in) {
 
-
-  pairs_msgs::ReferenceStampedSrv reference;
+  auto request = std::make_shared<pairs_msgs::srv::ReferenceStampedSrv::Request>();
 
   if (remote_global_) {
 
@@ -1589,14 +1844,15 @@ void Status::remoteModeFly(pairs_msgs::Reference& ref_in) {
       odom_frame = uav_status_.odom_frame;
     }
 
-    reference.request.reference.position.x = cmd_x + ref_in.position.x;
-    reference.request.reference.position.y = cmd_y + ref_in.position.y;
-    reference.request.reference.position.z = cmd_z + ref_in.position.z;
-    reference.request.reference.heading    = cmd_hdg + ref_in.heading;
-    reference.request.header.frame_id      = odom_frame;
+    request->reference.position.x = cmd_x + ref_in.position.x;
+    request->reference.position.y = cmd_y + ref_in.position.y;
+    request->reference.position.z = cmd_z + ref_in.position.z;
+    request->reference.heading    = cmd_hdg + ref_in.heading;
+    request->header.frame_id      = odom_frame;
+
   } else {
 
-    reference.request.reference = ref_in;
+    request->reference = ref_in;
 
     std::string uav_name;
     double      cmd_x;
@@ -1615,101 +1871,44 @@ void Status::remoteModeFly(pairs_msgs::Reference& ref_in) {
       odom_frame = uav_status_.odom_frame;
     }
 
-    pairs_msgs::ReferenceStamped cmd_reference;
+    pairs_msgs::msg::ReferenceStamped cmd_reference;
+
     cmd_reference.reference.position.x = cmd_x;
     cmd_reference.reference.position.y = cmd_y;
     cmd_reference.reference.position.z = cmd_z;
     cmd_reference.reference.heading    = cmd_hdg;
     cmd_reference.header.frame_id      = odom_frame;
 
-    reference.request.header.frame_id = uav_name + "/fcu_untilted";
-    reference.request.header.stamp    = ros::Time::now();
+    request->header.frame_id = uav_name + "/fcu_untilted";
+    request->header.stamp    = clock_->now();
 
-    auto response = transformer_->transformSingle(cmd_reference, reference.request.header.frame_id);
+    auto response = transformer_->transformSingle(cmd_reference, request->header.frame_id);
     if (response) {
       cmd_reference = response.value();
     } else {
-      ROS_WARN_THROTTLE(1.0, "[PairsUavStatus]: Transform failed when transforming cmd_reference.");
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *clock_, 1000, "Transform failed when transforming cmd_reference.");
       return;
     }
 
-    reference.request.reference = cmd_reference.reference;
-    reference.request.reference.position.x += ref_in.position.x;
-    reference.request.reference.position.y += ref_in.position.y;
-    reference.request.reference.position.z += ref_in.position.z;
-    reference.request.reference.heading += ref_in.heading;
-    reference.request.header.frame_id = cmd_reference.header.frame_id;
+    request->reference = cmd_reference.reference;
+    request->reference.position.x += ref_in.position.x;
+    request->reference.position.y += ref_in.position.y;
+    request->reference.position.z += ref_in.position.z;
+    request->reference.heading += ref_in.heading;
+    request->header.frame_id = cmd_reference.header.frame_id;
   }
 
-  reference.request.header.stamp = ros::Time::now();
-  service_goto_reference_.call(reference);
+  request->header.stamp = clock_->now();
 
-  return;
-
-  /* pairs_msgs::TrajectoryReferenceSrv traj; */
-  /* pairs_msgs::TrajectoryReference    tmp_traj; */
-  /* tmp_traj.use_heading = true; */
-  /* tmp_traj.fly_now     = true; */
-  /* tmp_traj.loop        = false; */
-  /* tmp_traj.dt          = 0.2; */
-
-  /* pairs_msgs::Reference tmp_ref; */
-  /* if (remote_global_) { */
-
-
-  /*   double      cmd_x; */
-  /*   double      cmd_y; */
-  /*   double      cmd_z; */
-  /*   double      cmd_hdg; */
-  /*   std::string odom_frame; */
-
-  /*   { */
-  /*     std::scoped_lock lock(mutex_status_msg_); */
-  /*     cmd_x      = uav_status_.cmd_x; */
-  /*     cmd_y      = uav_status_.cmd_y; */
-  /*     cmd_z      = uav_status_.cmd_z; */
-  /*     cmd_hdg    = uav_status_.cmd_hdg; */
-  /*     odom_frame = uav_status_.odom_frame; */
-  /*   } */
-
-  /*   tmp_ref.position.x       = cmd_x; */
-  /*   tmp_ref.position.y       = cmd_y; */
-  /*   tmp_ref.position.z       = cmd_z; */
-  /*   tmp_ref.heading          = cmd_hdg; */
-  /*   tmp_traj.header.frame_id = odom_frame; */
-
-  /* } else { */
-
-  /*   tmp_ref.position.x = 0.0; */
-  /*   tmp_ref.position.y = 0.0; */
-  /*   tmp_ref.position.z = 0.0; */
-  /*   tmp_ref.heading    = 0; */
-
-  /*   std::string uav_name; */
-  /*   { */
-  /*     std::scoped_lock lock(mutex_status_msg_); */
-  /*     uav_name = uav_status_.uav_name; */
-  /*   } */
-
-  /*   tmp_traj.header.frame_id = uav_name + "/fcu_untilted"; */
-  /* } */
-
-  /* for (int i = 0; i < 10; i++) { */
-  /*   tmp_ref.position.x += ref_in.position.x / 10; */
-  /*   tmp_ref.position.y += ref_in.position.y / 10; */
-  /*   tmp_ref.position.z += ref_in.position.z / 10; */
-  /*   tmp_ref.heading += ref_in.heading / 10; */
-  /*   tmp_traj.points.push_back(tmp_ref); */
-  /* } */
-  /* traj.request.trajectory = tmp_traj; */
-  /* service_trajectory_reference_.call(traj, _service_num_calls_, _service_delay_); */
+  auto response = service_goto_reference_.callSync(request);
 }
 
 //}
 
 /* stringHandler() //{ */
 
-void Status::stringHandler(WINDOW* win) {
+void Status::stringHandler(WINDOW *win) {
+
   std::vector<std::string> string_vector;
 
   {
@@ -1741,46 +1940,46 @@ void Status::stringHandler(WINDOW* win) {
     fix_string += "Fix Type: ";
 
     switch (gnss_fix_type) {
-      case 0: {
-        fix_string += "NO GPS";
-        break;
-      }
-      case 1: {
-        fix_string += "NO FIX";
-        break;
-      }
-      case 2: {
-        fix_string += "2D FIX";
-        break;
-      }
-      case 3: {
-        fix_string += "3D FIX";
-        break;
-      }
-      case 4: {
-        fix_string += "3D SBAS FIX";
-        break;
-      }
-      case 5: {
-        fix_string += "RTK FLOAT";
-        break;
-      }
-      case 6: {
-        fix_string += "RTK FIX (INT)";
-        break;
-      }
-      case 7: {
-        fix_string += "STATIC - BASESTATION";
-        break;
-      }
-      case 8: {
-        fix_string += "PPP 3D FIX";
-        break;
-      }
-      default: {
-        fix_string += "UNKNOWN";
-        break;
-      }
+    case 0: {
+      fix_string += "NO GPS";
+      break;
+    }
+    case 1: {
+      fix_string += "NO FIX";
+      break;
+    }
+    case 2: {
+      fix_string += "2D FIX";
+      break;
+    }
+    case 3: {
+      fix_string += "3D FIX";
+      break;
+    }
+    case 4: {
+      fix_string += "3D SBAS FIX";
+      break;
+    }
+    case 5: {
+      fix_string += "RTK FLOAT";
+      break;
+    }
+    case 6: {
+      fix_string += "RTK FIX (INT)";
+      break;
+    }
+    case 7: {
+      fix_string += "STATIC - BASESTATION";
+      break;
+    }
+    case 8: {
+      fix_string += "PPP 3D FIX";
+      break;
+    }
+    default: {
+      fix_string += "UNKNOWN";
+      break;
+    }
     }
 
     std::string gnss_acc_string;
@@ -1879,9 +2078,9 @@ void Status::stringHandler(WINDOW* win) {
 
 /* genericTopicHandler() //{ */
 
-void Status::genericTopicHandler(WINDOW* win) {
+void Status::genericTopicHandler(WINDOW *win) {
 
-  std::vector<pairs_msgs::CustomTopic> custom_topic_vec;
+  std::vector<pairs_msgs::msg::CustomTopic> custom_topic_vec;
 
   {
     std::scoped_lock lock(mutex_status_msg_);
@@ -1898,6 +2097,7 @@ void Status::genericTopicHandler(WINDOW* win) {
   }
 
   if (!custom_topic_vec.empty()) {
+
     for (size_t i = 0; i < custom_topic_vec.size(); i++) {
 
       wattron(win, COLOR_PAIR(custom_topic_vec[i].topic_color));
@@ -1911,6 +2111,7 @@ void Status::genericTopicHandler(WINDOW* win) {
       }
       wattroff(win, COLOR_PAIR(custom_topic_vec[i].topic_color));
     }
+
   } else {
 
     werase(win);
@@ -1924,10 +2125,11 @@ void Status::genericTopicHandler(WINDOW* win) {
 
 /* nodeStatsHandler() //{ */
 
-void Status::nodeStatsHandler(WINDOW* win) {
+void Status::nodeStatsHandler(WINDOW *win) {
 
-  pairs_msgs::NodeCpuLoad node_cpu_load_vec;
-  double                cpu_load_total;
+  pairs_msgs::msg::NodeCpuLoad node_cpu_load_vec;
+
+  double cpu_load_total;
 
   {
     std::scoped_lock lock(mutex_status_msg_);
@@ -1984,10 +2186,9 @@ void Status::nodeStatsHandler(WINDOW* win) {
 
 //}
 
-
 /* uavStateHandler() //{ */
 
-void Status::uavStateHandler(WINDOW* win) {
+void Status::uavStateHandler(WINDOW *win) {
 
   double avg_rate;
   double color;
@@ -2145,18 +2346,18 @@ void Status::uavStateHandler(WINDOW* win) {
       printLimitedString(win, 1, 11, main_estimator, 14);
 
       switch (estimator_display_counter_) {
-        case 0: {
-          printLimitedString(win, 2, 11, "hor: " + horizontal_estimator, 14);
-          break;
-        }
-        case 1: {
-          printLimitedString(win, 2, 11, "ver: " + vertical_estimator, 14);
-          break;
-        }
-        case 2: {
-          printLimitedString(win, 2, 11, "hdg: " + heading_estimator, 14);
-          break;
-        }
+      case 0: {
+        printLimitedString(win, 2, 11, "hor: " + horizontal_estimator, 14);
+        break;
+      }
+      case 1: {
+        printLimitedString(win, 2, 11, "ver: " + vertical_estimator, 14);
+        break;
+      }
+      case 2: {
+        printLimitedString(win, 2, 11, "hdg: " + heading_estimator, 14);
+        break;
+      }
       }
 
 
@@ -2192,10 +2393,9 @@ void Status::uavStateHandler(WINDOW* win) {
 
 /* controlManagerHandler() //{ */
 
-void Status::controlManagerHandler(WINDOW* win) {
+void Status::controlManagerHandler(WINDOW *win) {
 
   int16_t color;
-  double  avg_rate;
   bool    null_tracker;
   double  rate;
   string  curr_controller;
@@ -2232,7 +2432,6 @@ void Status::controlManagerHandler(WINDOW* win) {
   if (_light_) {
     wattron(win, A_STANDOUT);
   }
-
 
   wattron(win, COLOR_PAIR(color));
 
@@ -2371,22 +2570,9 @@ void Status::controlManagerHandler(WINDOW* win) {
 
 //}
 
-double battery2cell_volt(double battery_volt)
-{
-  double cell_volt = battery_volt;
-  const double max_cell_volt = 4.5;
-  if (cell_volt > 6*max_cell_volt)
-    cell_volt /= 12;
-  else if (cell_volt > 4*max_cell_volt)
-    cell_volt /= 6;
-  else
-    cell_volt /= 4;
-  return cell_volt;
-}
-
 /* hwApiStateHander() //{ */
 
-void Status::hwApiStateHander(WINDOW* win) {
+void Status::hwApiStateHander(WINDOW *win) {
 
   int16_t     color;
   double      hw_api_rate;
@@ -2487,11 +2673,11 @@ void Status::hwApiStateHander(WINDOW* win) {
 
       wattron(win, COLOR_PAIR(GREEN));
 
-      const auto cell_volt = battery2cell_volt(battery_volt);
+      (battery_volt > 17.0) ? (battery_volt = battery_volt / 6) : (battery_volt = battery_volt / 4);
 
-      if (cell_volt < 3.6) {
+      if (battery_volt < 3.6) {
         wattron(win, COLOR_PAIR(RED));
-      } else if (cell_volt < 3.7 && color != RED) {
+      } else if (battery_volt < 3.7 && color != RED) {
         wattron(win, COLOR_PAIR(YELLOW));
       }
       printLimitedString(win, 3, 1, "Bat", 3);
@@ -2565,7 +2751,6 @@ void Status::hwApiStateHander(WINDOW* win) {
 
   else {
 
-
     printLimitedDouble(win, 0, 9, "HW Api %5.1f Hz", hw_api_rate, 1000);
     wattroff(win, COLOR_PAIR(color));
 
@@ -2573,7 +2758,6 @@ void Status::hwApiStateHander(WINDOW* win) {
 
       printNoData(win, 0, 1);
     }
-
 
     if (state_rate == 0) {
 
@@ -2613,14 +2797,14 @@ void Status::hwApiStateHander(WINDOW* win) {
 
       wattron(win, COLOR_PAIR(GREEN));
 
-      const auto cell_volt = battery2cell_volt(battery_volt);
+      (battery_volt > 17.0) ? (battery_volt = battery_volt / 6) : (battery_volt = battery_volt / 4);
 
-      if (cell_volt < 3.6) {
+      if (battery_volt < 3.6) {
         wattron(win, COLOR_PAIR(RED));
-      } else if (cell_volt < 3.7 && color != RED) {
+      } else if (battery_volt < 3.7 && color != RED) {
         wattron(win, COLOR_PAIR(YELLOW));
       }
-      printLimitedDouble(win, 4, 1, "%4.2fV ", cell_volt, 10);
+      printLimitedDouble(win, 4, 1, "%4.2fV ", battery_volt, 10);
       printLimitedDouble(win, 4, 8, "%5.2fA", battery_curr, 100);
       printLimitedDouble(win, 4, 15, " %4.1f Wh", battery_wh_drained, 100);
     }
@@ -2687,7 +2871,6 @@ void Status::hwApiStateHander(WINDOW* win) {
       }
     }
 
-
     if (!gnss_ok) {
 
       wattron(win, COLOR_PAIR(RED));
@@ -2718,13 +2901,14 @@ void Status::hwApiStateHander(WINDOW* win) {
 
   wattroff(win, COLOR_PAIR(color));
   wattroff(win, A_BOLD);
+
   wnoutrefresh(win);
 }
 //}
 
 /* topLineHandler() //{ */
 
-void Status::topLineHandler(WINDOW* win) {
+void Status::topLineHandler(WINDOW *win) {
 
   werase(win);
   int secs_flown;
@@ -2759,8 +2943,8 @@ void Status::topLineHandler(WINDOW* win) {
     num_other_uavs               = uav_status_.num_other_uavs;
   }
 
-  double tmp_time       = (ros::Time::now() - last_time_got_data_).toSec();
-  double tmp_short_time = (ros::Time::now() - last_time_got_short_data_).toSec();
+  double tmp_time       = (clock_->now() - last_time_got_data_).seconds();
+  double tmp_short_time = (clock_->now() - last_time_got_short_data_).seconds();
 
   if (tmp_short_time < 3.0) {
     have_short_data_ = true;
@@ -2855,6 +3039,7 @@ void Status::topLineHandler(WINDOW* win) {
 
   mvwprintw(win, 0, 0, "ToF: %i:%02i", mins, secs);
   wattroff(win, A_BOLD);
+
   wnoutrefresh(win);
 }
 
@@ -2862,7 +3047,7 @@ void Status::topLineHandler(WINDOW* win) {
 
 /* generalInfoHandeler() //{ */
 
-void Status::generalInfoHandeler(WINDOW* win) {
+void Status::generalInfoHandeler(WINDOW *win) {
 
   werase(win);
   wattron(win, A_BOLD);
@@ -2890,9 +3075,9 @@ void Status::generalInfoHandeler(WINDOW* win) {
 
 //}
 
-/* uavStatusCallback() //{ */
+/* callbackUavStatus() //{ */
 
-void Status::uavStatusCallback(const pairs_msgs::UavStatusConstPtr& msg) {
+void Status::callbackUavStatus(const pairs_msgs::msg::UavStatus::ConstSharedPtr msg) {
 
   if (!initialized_) {
     return;
@@ -2903,15 +3088,15 @@ void Status::uavStatusCallback(const pairs_msgs::UavStatusConstPtr& msg) {
     uav_status_ = *msg;
   }
 
-  last_time_got_data_       = ros::Time::now();
-  last_time_got_short_data_ = ros::Time::now();
+  last_time_got_data_       = clock_->now();
+  last_time_got_short_data_ = clock_->now();
 }
 
 //}
 
-/* uavStatusShortCallback() //{ */
+/* callbackUavStatusShort() //{ */
 
-void Status::uavStatusShortCallback(const pairs_msgs::UavStatusShortConstPtr& msg) {
+void Status::callbackUavStatusShort(const pairs_msgs::msg::UavStatusShort::ConstSharedPtr msg) {
 
   if (!initialized_) {
     return;
@@ -2919,6 +3104,7 @@ void Status::uavStatusShortCallback(const pairs_msgs::UavStatusShortConstPtr& ms
 
   {
     std::scoped_lock lock(mutex_status_msg_);
+
     uav_status_.odom_x     = msg->odom_x;
     uav_status_.odom_y     = msg->odom_y;
     uav_status_.odom_z     = msg->odom_z;
@@ -2932,7 +3118,7 @@ void Status::uavStatusShortCallback(const pairs_msgs::UavStatusShortConstPtr& ms
     uav_status_.cmd_hdg = msg->cmd_hdg;
   }
 
-  last_time_got_short_data_ = ros::Time::now();
+  last_time_got_short_data_ = clock_->now();
 }
 
 //}
@@ -2942,9 +3128,10 @@ void Status::uavStatusShortCallback(const pairs_msgs::UavStatusShortConstPtr& ms
 void Status::prefillUavStatus() {
 
   std::scoped_lock lock(mutex_status_msg_);
+
   uav_status_.uav_name                = "N/A";
   uav_status_.uav_type                = "N/A";
-  uav_status_.uav_mass                = 0.0;
+  uav_status_.uav_mass                = "N/A";
   uav_status_.control_manager_diag_hz = 0.0;
   uav_status_.controllers.clear();
   uav_status_.gains.clear();
@@ -2968,8 +3155,8 @@ void Status::prefillUavStatus() {
   uav_status_.hw_api_mode           = "N/A";
   uav_status_.hw_api_gnss_ok        = false;
   uav_status_.hw_api_gnss_qual      = 0.0;
-  uav_status_.hw_api_gnss_fix_type  = 0.0;
-  uav_status_.hw_api_gnss_num_sats  = 0.0;
+  uav_status_.hw_api_gnss_fix_type  = 0;
+  uav_status_.hw_api_gnss_num_sats  = 0;
   uav_status_.hw_api_gnss_pos_acc   = 0.0;
   uav_status_.hw_api_gnss_status_hz = 0.0;
   uav_status_.battery_volt          = 0.0;
@@ -3007,16 +3194,16 @@ void Status::setupMainMenu() {
   for (unsigned long i = 0; i < service_input_vec_.size(); i++) {
 
     if (null_tracker && (i == 0 || i == 1)) {
-      continue;  // disable land and land home if we are not flying
+      continue; // disable land and land home if we are not flying
     }
 
     if (!null_tracker && i == 2) {
 
-      continue;  // disable takeoff if flying
+      continue; // disable takeoff if flying
     }
 
     std::vector<std::string> results;
-    boost::split(results, service_input_vec_[i], [](char c) { return c == ' '; });  // split the input string into words and put them in results vector
+    boost::split(results, service_input_vec_[i], [](char c) { return c == ' '; }); // split the input string into words and put them in results vector
 
     for (unsigned long j = 2; j < results.size(); j++) {
       results[1] = results[1] + " " + results[j];
@@ -3041,7 +3228,9 @@ void Status::setupMainMenu() {
     }
 
     service tmp_service(service_name, results[1]);
-    tmp_service.service_client = pairs_lib::ServiceClientHandler<std_srvs::Trigger>(nh_, service_name);
+
+    tmp_service.service_client = pairs_lib::ServiceClientHandler<std_srvs::srv::Trigger>(node_, service_name);
+
     service_vec_.push_back(tmp_service);
   }
 
@@ -3084,7 +3273,6 @@ void Status::setupGotoMenu() {
 
   Menu menu(1, 32, goto_menu_text_);
   menu_vec_.push_back(menu);
-
 
   for (int i = 0; i < 4; i++) {
     InputBox tmpbox(8, menu.getWin(), goto_double_vec_[i]);
@@ -3134,7 +3322,7 @@ void Status::setupDisplayText() {
 
 /* printMemLoad() //{ */
 
-void Status::printMemLoad(WINDOW* win) {
+void Status::printMemLoad(WINDOW *win) {
 
   double total_ram;
   double free_ram;
@@ -3169,7 +3357,7 @@ void Status::printMemLoad(WINDOW* win) {
 
 /* printCpuLoad() //{ */
 
-void Status::printCpuLoad(WINDOW* win) {
+void Status::printCpuLoad(WINDOW *win) {
 
   double cpu_load;
   {
@@ -3195,7 +3383,7 @@ void Status::printCpuLoad(WINDOW* win) {
 
 /* printCpuTemp() //{ */
 
-void Status::printCpuTemp(WINDOW* win) {
+void Status::printCpuTemp(WINDOW *win) {
 
   double cpu_temp;
   {
@@ -3222,7 +3410,7 @@ void Status::printCpuTemp(WINDOW* win) {
 
 /* printCpuFreq() //{ */
 
-void Status::printCpuFreq(WINDOW* win) {
+void Status::printCpuFreq(WINDOW *win) {
 
   double avg_cpu_ghz;
   {
@@ -3238,7 +3426,7 @@ void Status::printCpuFreq(WINDOW* win) {
 
 /* printDiskSpace() //{ */
 
-void Status::printDiskSpace(WINDOW* win) {
+void Status::printDiskSpace(WINDOW *win) {
 
   int gigas;
   {
@@ -3246,41 +3434,47 @@ void Status::printDiskSpace(WINDOW* win) {
     gigas = uav_status_.free_hdd;
   }
 
+  // Default color is green, change to yellow if less than 20%
+  // or if value changed since last time, change to red if less than 10%
   wattron(win, COLOR_PAIR(GREEN));
-  if (gigas < 200 || gigas != last_gigas_) {
+
+  if (gigas < 20 || gigas != last_gigas_) {
     wattron(win, COLOR_PAIR(YELLOW));
   }
-  if (gigas < 100) {
+
+  if (gigas < 10) {
     wattron(win, COLOR_PAIR(RED));
     if (mini_) {
       printLimitedString(win, 1, 5, "HDD", 3);
-      printLimitedDouble(win, 2, 5, "%3.1f", double(gigas) / 10, 10);
+      printLimitedDouble(win, 2, 5, "%3.1f", double(gigas), 10);
     } else {
-      printLimitedDouble(win, 2, 14, "HDD: %3.1f G", double(gigas) / 10, 10);
+      printLimitedDouble(win, 2, 14, "HDD: %3.1f G", double(gigas), 10);
     }
   }
-  if (gigas < 1000) {
-    if (mini_) {
-      printLimitedString(win, 1, 5, "HDD", 3);
-      printLimitedInt(win, 2, 6, "%i", gigas / 10, 1000);
-    } else {
-      printLimitedInt(win, 2, 14, "HDD:  %i G", gigas / 10, 1000);
-    }
-  }
-  if (gigas < 10000) {
 
+  if (gigas < 100) {
     if (mini_) {
       printLimitedString(win, 1, 5, "HDD", 3);
-      printLimitedInt(win, 2, 5, "%i", gigas / 10, 1000);
+      printLimitedInt(win, 2, 6, "%i", gigas, 1000);
     } else {
-      printLimitedInt(win, 2, 14, "HDD: %i G", gigas / 10, 1000);
+      printLimitedInt(win, 2, 14, "HDD:  %i G", gigas, 1000);
+    }
+  }
+
+  // Under 1 TiB
+  if (gigas < 1024) {
+    if (mini_) {
+      printLimitedString(win, 1, 5, "HDD", 3);
+      printLimitedInt(win, 2, 5, "%i", gigas, 1000);
+    } else {
+      printLimitedInt(win, 2, 14, "HDD: %i G", gigas, 1000);
     }
   } else {
     if (mini_) {
       printLimitedString(win, 1, 5, "HDD", 3);
-      printLimitedInt(win, 2, 5, "%i T", gigas / 10000, 10);
+      printLimitedInt(win, 2, 5, "%i T", gigas / 1024, 10);
     } else {
-      printLimitedDouble(win, 2, 14, "HDD: %3.1f T", gigas / 10000, 1000);
+      printLimitedDouble(win, 2, 14, "HDD: %3.1f T", gigas / 1024.0, 1000);
     }
   }
 }
@@ -3314,7 +3508,7 @@ void Status::printServiceResult(bool success, string msg) {
     wattroff(bottom_window_, COLOR_PAIR(RED));
   }
 
-  bottom_window_clear_time_ = ros::Time::now();
+  bottom_window_clear_time_ = clock_->now();
 
   wattroff(bottom_window_, COLOR_PAIR(GREEN));
   wattroff(bottom_window_, A_BOLD);
@@ -3324,7 +3518,7 @@ void Status::printServiceResult(bool success, string msg) {
 
 /* printLimitedInt() //{ */
 
-void Status::printLimitedInt(WINDOW* win, int y, int x, string str_in, int num, int limit) {
+void Status::printLimitedInt(WINDOW *win, int y, int x, string str_in, int num, int limit) {
 
   if (abs(num) > limit) {
 
@@ -3338,7 +3532,7 @@ void Status::printLimitedInt(WINDOW* win, int y, int x, string str_in, int num, 
     }
   }
 
-  const char* format = str_in.c_str();
+  const char *format = str_in.c_str();
 
   mvwprintw(win, y, x, format, num);
 }
@@ -3347,7 +3541,7 @@ void Status::printLimitedInt(WINDOW* win, int y, int x, string str_in, int num, 
 
 /* printLimitedDouble() //{ */
 
-void Status::printLimitedDouble(WINDOW* win, int y, int x, string str_in, double num, double limit) {
+void Status::printLimitedDouble(WINDOW *win, int y, int x, string str_in, double num, double limit) {
 
   if (fabs(num) > limit) {
 
@@ -3361,7 +3555,7 @@ void Status::printLimitedDouble(WINDOW* win, int y, int x, string str_in, double
     }
   }
 
-  const char* format = str_in.c_str();
+  const char *format = str_in.c_str();
 
   mvwprintw(win, y, x, format, num);
 }
@@ -3370,13 +3564,13 @@ void Status::printLimitedDouble(WINDOW* win, int y, int x, string str_in, double
 
 /* printLimitedString() //{ */
 
-void Status::printLimitedString(WINDOW* win, int y, int x, string str_in, unsigned long limit) {
+void Status::printLimitedString(WINDOW *win, int y, int x, string str_in, unsigned long limit) {
 
   if (str_in.length() > limit) {
     str_in.resize(limit);
   }
 
-  const char* format = str_in.c_str();
+  const char *format = str_in.c_str();
 
   mvwprintw(win, y, x, format);
 }
@@ -3385,19 +3579,19 @@ void Status::printLimitedString(WINDOW* win, int y, int x, string str_in, unsign
 
 /* printCompressedLimitedString() //{ */
 
-void Status::printCompressedLimitedString(WINDOW* win, int y, int x, string str_in, unsigned long limit) {
+void Status::printCompressedLimitedString(WINDOW *win, int y, int x, string str_in, unsigned long limit) {
 
   std::string chars("aeiouAEIOU :");
-  for (int i = 0; i < chars.length(); i++) {
+
+  for (size_t i = 0; i < chars.length(); i++) {
     str_in.erase(std::remove(str_in.begin() + 1, str_in.end(), chars.at(i)), str_in.end());
   }
-
 
   if (str_in.length() > limit) {
     str_in.resize(limit);
   }
 
-  const char* format = str_in.c_str();
+  const char *format = str_in.c_str();
 
   mvwprintw(win, y, x, format);
 }
@@ -3406,7 +3600,7 @@ void Status::printCompressedLimitedString(WINDOW* win, int y, int x, string str_
 
 /* printNoData() //{ */
 
-void Status::printNoData(WINDOW* win, int y, int x) {
+void Status::printNoData(WINDOW *win, int y, int x) {
 
   wattron(win, A_BLINK);
   wattron(win, COLOR_PAIR(RED));
@@ -3419,7 +3613,7 @@ void Status::printNoData(WINDOW* win, int y, int x) {
   wattroff(win, A_BLINK);
 }
 
-void Status::printNoData(WINDOW* win, int y, int x, string text) {
+void Status::printNoData(WINDOW *win, int y, int x, string text) {
 
   wattron(win, COLOR_PAIR(RED));
   mvwprintw(win, y, x, text.c_str());
@@ -3492,7 +3686,7 @@ void Status::printTmuxDump() {
   werase(debug_window_);
   printBox(debug_window_);
 
-  if (selected_tmux_window_.size() > MAX_SELECTED_TMUX_WINDOWS) {
+  if (int(selected_tmux_window_.size()) > MAX_SELECTED_TMUX_WINDOWS) {
     return;
   }
 
@@ -3505,14 +3699,14 @@ void Status::printTmuxDump() {
     command_str = "tmux capture-pane -pt " + session_name_ + ":" + std::to_string(selected_tmux_window_[i]) + " -S 0 | tail -n " + std::to_string(tmp_rows + 1);
     std::string response = callTerminal(command_str.c_str());
     switch (i) {
-      case 0: {
-        mvwaddstr(sub_tmux_window_1_, 0, 0, response.c_str());
-        break;
-      }
-      case 1: {
-        mvwaddstr(sub_tmux_window_2_, 0, 0, response.c_str());
-        break;
-      }
+    case 0: {
+      mvwaddstr(sub_tmux_window_1_, 0, 0, response.c_str());
+      break;
+    }
+    case 1: {
+      mvwaddstr(sub_tmux_window_2_, 0, 0, response.c_str());
+      break;
+    }
     }
   }
 
@@ -3536,7 +3730,7 @@ void Status::printTmuxDump() {
 
 /* printBox() //{ */
 
-void Status::printBox(WINDOW* win) {
+void Status::printBox(WINDOW *win) {
 
   if (avoiding_collision_) {
 
@@ -3613,73 +3807,39 @@ void Status::setupColors(bool active) {
 
 //}
 
-/* callTerminal //{ */
+/* callTerminal() //{ */
 
-std::string Status::callTerminal(const char* cmd) {
+std::string Status::callTerminal(const char *cmd) {
+
   std::array<char, 128>                    buffer;
   std::string                              result;
   std::unique_ptr<FILE, decltype(&pclose)> pipe(popen(cmd, "r"), pclose);
+
   if (!pipe) {
-    ROS_ERROR("[Status]: Exception in callTerminal");
+    RCLCPP_ERROR(node_->get_logger(), "Exception in callTerminal");
     throw std::runtime_error("popen() failed!");
   }
+
   while (fgets(buffer.data(), buffer.size(), pipe.get()) != nullptr) {
     result += buffer.data();
   }
+
   return result;
 }
 
 //}
 
-/* main() //{ */
+} // namespace pairs_uav_status
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
 
-  ros::init(argc, argv, "pairs_status");
+  rclcpp::init(argc, argv);
 
-  initscr();
-  start_color();
-  cbreak();
-  noecho();
-  clear();
-  nodelay(stdscr, true);
-  keypad(stdscr, true);
-  timeout(0);
-  curs_set(0);  // disable cursor
-  set_escdelay(0);
-  use_default_colors();
+  auto node = std::make_shared<pairs_uav_status::Status>();
 
-  attron(A_BOLD);
+  rclcpp::spin(node->get_node_base_interface());
 
-  Status status;
+  rclcpp::shutdown();
 
-  /* DEBUG COLOR RAINBOW //{ */
-  if (status._rainbow_) {
-
-    int k = 0;
-
-    for (int j = 0; j < 256; j++) {
-      init_pair(j, COLOR_WHITE, j);
-    }
-
-    for (int j = 0; j < 256; j++) {
-
-      attron(COLOR_PAIR(j));
-      mvwprintw(stdscr, k + 10, (3 * j + 1) - k * 60 * 3, "%i", j);
-      k = int(j / 60);
-      attroff(COLOR_PAIR(j));
-    }
-    refresh();
-    while (1) {
-    }
-  }
-  //}
-
-  while (ros::ok()) {
-
-    ros::spin();
-    return 0;
-  }
+  return 0;
 }
-
-//
